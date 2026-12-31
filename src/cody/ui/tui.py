@@ -1088,34 +1088,17 @@ class TuiUI:
             self.state.lines = self.state.lines[-2000:]
 
     def _add_diff_lines(self, diff: dict) -> None:
-        """Render a tool diff (from an edit tool) as colored transcript lines.
+        """Render a tool diff (from an edit tool) as a compact transcript line.
 
-        Layout mirrors current coding-agent conventions: a bold header with
-        ``(+N −M)`` counts, then per-hunk gutter-signed lines with line numbers,
-        and a dim ``...`` gap marker between distant changes.
+        Shows only the file path with ``(+N −M)`` counts — the full per-hunk
+        rendering proved too noisy for the transcript (field feedback, 0.102.3).
+        The complete diff data is still emitted by the registry and available
+        to other consumers.
         """
         path = str(diff.get("path", ""))
         added = int(diff.get("added", 0) or 0)
         removed = int(diff.get("removed", 0) or 0)
         self.state.lines.append(Line(f" {path} (+{added} −{removed})", "diff_meta"))
-        for hunk in diff.get("hunks", []) or []:
-            if hunk.get("gap_before"):
-                self.state.lines.append(Line(" ...", "diff_gap"))
-            for raw in hunk.get("lines", []) or []:
-                text = str(raw)
-                if text == "...":
-                    self.state.lines.append(Line(" ...", "diff_gap"))
-                    continue
-                # Rendered rows look like "  12 |-old" / "  12 |+new" / "  12 | ctx";
-                # the gutter sign sits just after the " | " separator.
-                sep = text.find("|")
-                sign = text[sep + 1] if sep >= 0 else text[:1]
-                if sign == "+":
-                    self.state.lines.append(Line(text, "diff_add"))
-                elif sign == "-":
-                    self.state.lines.append(Line(text, "diff_del"))
-                else:
-                    self.state.lines.append(Line(text, "diff_ctx"))
         if len(self.state.lines) > 2000:
             self.state.lines = self.state.lines[-2000:]
 

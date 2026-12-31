@@ -2642,7 +2642,9 @@ def test_regular_newline_still_submits():
 
     ui._handle_key("\n", handler)
     assert called == ["/help"]
-def test_tool_diff_event_renders_transcript_lines():
+
+
+def test_tool_diff_event_renders_summary_line_only():
     from cody.ui.tui import TuiUI
     from cody.ui.base import UIEvent
 
@@ -2655,14 +2657,15 @@ def test_tool_diff_event_renders_transcript_lines():
 
     texts = [l.text for l in ui.state.lines]
     roles = [l.role for l in ui.state.lines]
+    # The summary line is shown...
     assert any('src/a.py (+1 −1)' in t for t in texts)
     assert 'diff_meta' in roles
-    assert any('diff_add' == r for r in roles)
-    assert any('diff_del' == r for r in roles)
-    assert any('diff_ctx' == r for r in roles)
+    # ...and the per-hunk lines are NOT rendered (too noisy — 0.102.3).
+    assert not any(r in ('diff_add', 'diff_del', 'diff_ctx', 'diff_gap') for r in roles)
+    assert len(ui.state.lines) == 1
 
 
-def test_tool_diff_event_gap_before_marker():
+def test_tool_diff_event_ignores_hunks_entirely():
     from cody.ui.tui import TuiUI
     from cody.ui.base import UIEvent
 
@@ -2675,10 +2678,8 @@ def test_tool_diff_event_gap_before_marker():
         ],
     }}))
 
-    roles = [l.role for l in ui.state.lines]
-    # Two gap markers: one from gap_before, none inline here.
-    assert roles.count('diff_gap') == 1
-    # Header still present.
+    # Only the header, regardless of hunk content or gap markers.
+    assert len(ui.state.lines) == 1
     assert any('b.txt (+2 −2)' in l.text for l in ui.state.lines)
 
 
