@@ -1,4 +1,9 @@
 import curses
+
+import pytest
+
+pytest.importorskip("curses", reason="curses/_curses not available in this environment")
+
 import os
 import queue
 

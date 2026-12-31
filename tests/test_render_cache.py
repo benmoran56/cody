@@ -1,5 +1,9 @@
 from collections import defaultdict
 
+import pytest
+
+pytest.importorskip("curses", reason="curses/_curses not available in this environment")
+
 from cody.ui.tui import Line, TuiUI
 
 
