@@ -275,7 +275,9 @@ def test_get_props_caches_and_degrades(monkeypatch):
     calls = {"n": 0}
 
     class FakeClient(LLMClient):
-        def _request(self, method, path, payload=None, cancel_token=None):
+        # Probes go through _probe → _request_once (single attempt, no retry
+        # ladder); override that so the fake intercepts them without sleeps.
+        def _request_once(self, method, path, payload=None, cancel_token=None):
             calls["n"] += 1
             if calls["n"] == 1:
                 return {"architecture": "llava"}
@@ -291,7 +293,7 @@ def test_get_props_caches_and_degrades(monkeypatch):
 
 def test_get_props_unreachable_returns_empty(monkeypatch):
     class BrokenClient(LLMClient):
-        def _request(self, method, path, payload=None, cancel_token=None):
+        def _request_once(self, method, path, payload=None, cancel_token=None):
             raise LLMError("boom")
 
     client = BrokenClient("http://x/v1")
@@ -303,7 +305,7 @@ def test_vision_supported_router_fallback_to_models_list(monkeypatch):
     """Router mode: /props carries no model info, so detection falls back
     to the loaded-model entry's architecture in /v1/models."""
     class RouterClient(LLMClient):
-        def _request(self, method, path, payload=None, cancel_token=None):
+        def _request_once(self, method, path, payload=None, cancel_token=None):
             if path == "/props":
                 return {"role": "router", "max_instances": 1, "n_ctx": 0}
             if path == "/models":
@@ -322,7 +324,7 @@ def test_vision_supported_router_fallback_to_models_list(monkeypatch):
 
 def test_vision_supported_router_text_only(monkeypatch):
     class RouterClient(LLMClient):
-        def _request(self, method, path, payload=None, cancel_token=None):
+        def _request_once(self, method, path, payload=None, cancel_token=None):
             if path == "/props":
                 return {"role": "router"}
             if path == "/models":
@@ -339,7 +341,7 @@ def test_vision_supported_router_text_only(monkeypatch):
 
 def test_vision_supported_prefers_props_signal(monkeypatch):
     class Client(LLMClient):
-        def _request(self, method, path, payload=None, cancel_token=None):
+        def _request_once(self, method, path, payload=None, cancel_token=None):
             if path == "/props":
                 return {"modalities": ["text", "image"]}
             raise LLMError(f"unexpected {path}")

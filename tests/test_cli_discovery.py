@@ -37,6 +37,7 @@ def test_case_insensitive_command_dispatch(tmp_path: Path, monkeypatch):
     cfg = Config(base_url='http://localhost:1/v1', model='m')
     ui = FakeUI()
     monkeypatch.setattr(LLMClient, 'list_models_raw', lambda self: [])
+    monkeypatch.setattr(LLMClient, 'get_props', lambda self: {})
     s = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui)
     called = {}
     monkeypatch.setattr(s, 'set_mode', lambda mode, ui: called.setdefault('mode', mode))

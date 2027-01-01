@@ -183,7 +183,7 @@ class LLMClient:
         LLMError on a failed load or timeout.
         """
         try:
-            self._request("POST", "/models/load", {"model": model})
+            self._probe("POST", "/models/load", {"model": model})
         except HTTPStatusError as e:
             if e.status == 404:
                 # Single-model mode: no admin routes; the loaded model stands.
@@ -229,7 +229,7 @@ class LLMClient:
         """
         if self._props_cache is None:
             try:
-                resp = self._request("GET", "/props")
+                resp = self._probe("GET", "/props")
                 self._props_cache = resp if isinstance(resp, dict) else {}
             except Exception:
                 self._props_cache = {}
@@ -282,9 +282,11 @@ class LLMClient:
         cancel_token: Any = None,
         stream_state: dict[str, bool] | None = None,
         on_stream_reset: Callable[[], None] | None = None,
+        max_attempts: int | None = None,
     ) -> Any:
         delay = 1.0
         attempt = 0
+        retries = self.connection_retries if max_attempts is None else max_attempts
         while True:
             if cancel_token is not None and getattr(cancel_token, "is_cancelled", False):
                 raise LLMError("CANCELLED")
@@ -301,10 +303,10 @@ class LLMClient:
                     on_stream_reset()
                     for key in stream_state:
                         stream_state[key] = False
-                if attempt >= self.connection_retries or not retryable:
+                if attempt >= retries or not retryable:
                     raise
                 attempt += 1
-                message = f"Connection lost; retrying in {delay:.0f}s ({attempt}/{self.connection_retries})"
+                message = f"Connection lost; retrying in {delay:.0f}s ({attempt}/{retries})"
                 if self.on_retry is not None:
                     try:
                         self.on_retry(message)
@@ -318,6 +320,20 @@ class LLMClient:
             lambda: self._request_once(method, path, payload, cancel_token),
             cancel_token=cancel_token,
         )
+
+    def _probe(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Best-effort request for startup capability probes (no retry ladder).
+
+        The default retry ladder (1+2+4s backoff) exists to recover a user's
+        in-flight chat request; a background probe (vision detection, model
+        preload) deciding whether to advertise a feature must not burn
+        seconds on an unreachable server, so probes get a single attempt.
+        Delegates to ``_request_once`` so subclasses that override
+        ``_request`` (tests' fakes) are unaffected — probes never used the
+        retry path — while still raising so callers' ``except`` handling
+        (cache-empty / notice) applies.
+        """
+        return self._request_once(method, path, payload)
 
     def _request_once(self, method: str, path: str, payload: dict[str, Any] | None = None, cancel_token: Any = None) -> dict[str, Any]:
         url = self.base_url + path

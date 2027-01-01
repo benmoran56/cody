@@ -162,6 +162,7 @@ def test_mode_switch_preserves_session(tmp_path: Path, monkeypatch):
     cfg = Config(base_url="http://localhost:1/v1", model="m")
     ui = FakeUI()
     monkeypatch.setattr(LLMClient, "list_models_raw", lambda self: [])
+    monkeypatch.setattr(LLMClient, "get_props", lambda self: {})
     s = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui, )
     old_id = s.session_id
     s.messages.append({"role":"user","content":"plan this"})

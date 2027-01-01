@@ -49,6 +49,9 @@ def test_session_caps_agent_context_from_server_discovery(tmp_path: Path, monkey
         "list_models_raw",
         lambda self: [{"id": "m", "meta": {"n_ctx": 262144}}],
     )
+    # /props probe must not hit the network (vision detection runs at Session
+    # build time).
+    monkeypatch.setattr(LLMClient, "get_props", lambda self: {})
     cfg = Config(base_url="http://x/v1", model="m", agent_context=196608)
     ui = FakeUI()
     s = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui)
@@ -65,6 +68,7 @@ def test_cap_notice_not_repeated_on_mode_switch(tmp_path: Path, monkeypatch):
         "list_models_raw",
         lambda self: [{"id": "m", "meta": {"n_ctx": 262144}}],
     )
+    monkeypatch.setattr(LLMClient, "get_props", lambda self: {})
     cfg = Config(base_url="http://x/v1", model="m", agent_context=196608)
     ui = FakeUI()
     s = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui)
@@ -93,6 +97,7 @@ def test_session_without_cap_uses_full_server_context(tmp_path: Path, monkeypatc
         "list_models_raw",
         lambda self: [{"id": "m", "meta": {"n_ctx": 262144}}],
     )
+    monkeypatch.setattr(LLMClient, "get_props", lambda self: {})
     cfg = Config(base_url="http://x/v1", model="m", agent_context=0)
     ui = FakeUI()
     s = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui)

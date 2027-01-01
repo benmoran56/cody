@@ -194,6 +194,7 @@ def _session(tmp_path: Path, monkeypatch) -> tuple[Session, _FakeUI]:
         {"id": "m1", "status": {"value": "loaded"}},
         {"id": "m2", "status": {"value": "loaded"}},
     ])
+    monkeypatch.setattr(LLMClient, "get_props", lambda self: {})
     session = Session(config=cfg, llm=LLMClient(cfg.base_url), cwd=tmp_path, ui=ui)
     return session, ui
 
@@ -230,6 +231,10 @@ def test_models_switch_commits_after_load(monkeypatch, tmp_path):
 
 def test_preload_model_failure_is_a_notice_not_fatal(monkeypatch):
     ui = _FakeUI()
+    # load_model probes POST /models/load, then polls GET /models — both go
+    # through the network; a connection error must surface as a notice.
+    # Probes are single-attempt (no retry ladder), so this stays fast even
+    # though connection_retries is nonzero.
     monkeypatch.setattr(
         "urllib.request.urlopen",
         lambda req, timeout=120.0: (_ for _ in ()).throw(

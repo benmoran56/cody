@@ -1204,6 +1204,7 @@ def test_queue_drop_last_item_refreshes_footer_status(tmp_path, monkeypatch):
     from cody.ui.tui import TuiUI
 
     monkeypatch.setattr(LLMClient, 'list_models_raw', lambda self: [])
+    monkeypatch.setattr(LLMClient, 'get_props', lambda self: {})
     ui = TuiUI(model='m', base_url='http://x/v1', cwd=str(tmp_path), verbose=False)
     session = Session(config=Config(), llm=LLMClient('http://x/v1'), cwd=tmp_path, ui=ui)
     ui.state.running = True
