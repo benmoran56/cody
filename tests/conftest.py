@@ -13,6 +13,8 @@ base class would be more ceremony than savings.
 from collections import deque
 from types import SimpleNamespace
 
+import pytest
+
 
 class FakeUI:
     """Minimal UI test double for Session-level unit tests."""
@@ -76,9 +78,6 @@ class FakeUI:
 
     def set_input_history(self, history):
         pass
-
-
-import pytest
 
 
 @pytest.fixture

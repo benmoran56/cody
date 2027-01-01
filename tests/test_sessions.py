@@ -20,6 +20,25 @@ from fake_ui import FakeUI
 from cody.cli import Session
 from cody.config import Config
 from cody.project import initialize
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_real_network(monkeypatch):
+    """Keep Session construction off the network for every test in this file.
+
+    Session.__init__ builds an agent, which probes the server for vision
+    capability (cli._build_agent -> LLMClient.vision_supported -> get_props ->
+    GET /props). These tests use an unroutable base_url on purpose, so that probe
+    burns the full connection-retry backoff (1s+2s+4s ≈ 7s per Session) before
+    falling through to /v1/models — which is why this file took minutes.
+    Stubbing the entry points keeps the tests hermetic and fast.
+    """
+    from cody import llm as llm_mod
+
+    monkeypatch.setattr(llm_mod.LLMClient, "list_models_raw", lambda self: [])
+    monkeypatch.setattr(llm_mod.LLMClient, "get_props",
+                        lambda self: {}, raising=False)
 
 
 def test_save_and_list_sessions(tmp_path: Path):
