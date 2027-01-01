@@ -1,3 +1,11 @@
+"""Shared test double for Session-level unit tests.
+
+Note: during the test-suite reorganisation the canonical FakeUI moved to
+tests/conftest.py (it is a superset of this one — it also tracks mode/status/
+tool_strip state). This narrower variant stays where it is for now; migrating
+callers is part of the later split batches, not the groundwork.
+"""
+
 from collections import deque
 from types import SimpleNamespace
 
@@ -26,6 +34,8 @@ class FakeUI:
         self.infos = []
         self.errors = []
         self.confirm_result = False
+        self.modes = []
+        self.statuses = []
 
     def emit(self, event):
         self.events.append(event)
@@ -53,6 +63,12 @@ class FakeUI:
 
     def error(self, message):
         self.errors.append(str(message))
+
+    def set_mode(self, mode):
+        self.modes.append(mode)
+
+    def set_status(self, status):
+        self.statuses.append(status)
 
     def set_input_history(self, history):
         pass
