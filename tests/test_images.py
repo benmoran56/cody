@@ -150,3 +150,171 @@ class TestImageReadTool:
         reg.dispatch("image_read", {"path": "a.png"})
         reg.dispatch("image_read", {"path": "a.png"})
         assert len(reg.pending_images) == 1
+# ---------------------------------------------------------------------------
+# Batch 3 (test audit): WEBP/JPEG header sniffing, vision-gated advertisement,
+# and the per-turn pending_images lifecycle (M5).
+# ---------------------------------------------------------------------------
+
+
+def _jpeg_bytes(width: int = 6, height: int = 4) -> bytes:
+    """Build a minimal JPEG carrying an SOF0 segment with the given dimensions."""
+    import struct
+
+    # A valid-enough header for the SOF0 walker: SOI, APP0(JFIF) with a length,
+    # then SOF0 whose height/width live at fixed offsets in the marker segment.
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00" + b"\x00" * 11
+    sof0_payload = (
+        b"\x08"                       # precision
+        + struct.pack(">H", height)   # height
+        + struct.pack(">H", width)    # width
+        + b"\x03"                     # 3 components
+        + b"\x00" * 6
+    )
+    return b"\xff\xd8" + app0 + b"\xff\xc0" + struct.pack(">H", len(sof0_payload) + 2) + sof0_payload
+
+
+def _webp_vpx_bytes(width: int = 8, height: int = 5) -> bytes:
+    """Build a VP8X WEBP header carrying the canvas dimensions."""
+    import struct
+
+    # RIFF size (ignored by the sniffer) + "WEBP" + VP8X chunk with a 10-byte
+    # payload: flags(4) + canvas width-1(3) + canvas height-1(3).
+    flags = 0x18  # width and height present
+    payload = struct.pack("<I", flags) + struct.pack("<I", width - 1)[:3] + struct.pack("<I", height - 1)[:3]
+    return b"RIFF" + struct.pack("<I", 4 + 8 + len(payload)) + b"WEBP" + b"VP8X" + struct.pack("<I", len(payload)) + payload
+
+
+class TestHeaderSniffing:
+    def test_sniffs_jpeg_dimensions(self, tmp_path: Path):
+        from cody.images import sniff_dimensions
+
+        p = tmp_path / "photo.jpg"
+        p.write_bytes(_jpeg_bytes(6, 4))
+        assert sniff_dimensions(p) == (6, 4)
+
+    def test_sniffs_jpeg_extension(self, tmp_path: Path):
+        from cody.images import sniff_dimensions
+
+        p = tmp_path / "photo.jpeg"
+        p.write_bytes(_jpeg_bytes(11, 9))
+        assert sniff_dimensions(p) == (11, 9)
+
+    def test_sniffs_webp_vpx_dimensions(self, tmp_path: Path):
+        from cody.images import sniff_dimensions
+
+        p = tmp_path / "anim.webp"
+        p.write_bytes(_webp_vpx_bytes(8, 5))
+        assert sniff_dimensions(p) == (8, 5)
+
+    def test_sniff_returns_none_for_unrecognized(self, tmp_path: Path):
+        from cody.images import sniff_dimensions
+
+        p = tmp_path / "mystery.bin"
+        p.write_bytes(b"\x00\x01\x02\x03" * 8)
+        assert sniff_dimensions(p) is None
+
+    def test_sniff_returns_none_for_truncated_header(self, tmp_path: Path):
+        from cody.images import sniff_dimensions
+
+        p = tmp_path / "trunc.png"
+        p.write_bytes(b"\x89PNG\r\n\x1a\n")  # magic only
+        assert sniff_dimensions(p) is None
+
+
+class _VisionStubLLM:
+    """Bare LLM stand-in: Agent.__init__ introspects llm.chat, so a real
+    attribute is required even when the stub is never called."""
+
+    def chat(self, **kwargs):  # pragma: no cover - never called in these tests
+        raise AssertionError("vision-gating tests must not call the LLM")
+
+
+class TestVisionGating:
+    """Gating lives on the Agent, not the registry: image_read is always
+    registered, but is only advertised (and only dispatched) when the loaded
+    model is detected vision-capable."""
+
+    def test_image_read_hidden_from_specs_without_vision(self, tmp_path: Path):
+        from cody.agent import Agent
+
+        for detection in (False, None):
+            agent = Agent(llm=_VisionStubLLM(),
+                          tools=ToolRegistry(tmp_path, mode="build"),
+                          model="test-model", vision_supported=detection)
+            names = {s["function"]["name"] for s in agent._advertised_tools()}
+            assert "image_read" not in names, f"vision={detection!r}"
+
+    def test_image_read_advertised_with_vision(self, tmp_path: Path):
+        from cody.agent import Agent
+
+        agent = Agent(llm=_VisionStubLLM(),
+                      tools=ToolRegistry(tmp_path, mode="build"),
+                      model="test-model", vision_supported=True)
+        names = {s["function"]["name"] for s in agent._advertised_tools()}
+        assert "image_read" in names
+
+    def test_stale_image_read_call_refused_without_vision(self, tmp_path: Path):
+        """A stale image_read from a saved/older session is refused, not run.
+
+        The registry still knows the tool, so the guard has to live at dispatch.
+        """
+        from cody.agent import Agent
+
+        (tmp_path / "photo.png").write_bytes(_png_bytes(2, 2))
+        reg = ToolRegistry(tmp_path, mode="build")
+        agent = Agent(llm=_VisionStubLLM(), tools=reg, model="test-model",
+                      vision_supported=False)
+        msg = agent._handle_tool_call({
+            "id": "call_1",
+            "function": {"name": "image_read", "arguments": '{"path": "photo.png"}'},
+        })
+        assert "vision" in msg["content"].lower()
+        assert reg.pending_images == [], "a refused call must not attach an image"
+
+    def test_stale_image_read_call_allowed_with_vision(self, tmp_path: Path):
+        from cody.agent import Agent
+
+        (tmp_path / "photo.png").write_bytes(_png_bytes(2, 2))
+        reg = ToolRegistry(tmp_path, mode="build")
+        agent = Agent(llm=_VisionStubLLM(), tools=reg, model="test-model",
+                      vision_supported=True)
+        msg = agent._handle_tool_call({
+            "id": "call_1",
+            "function": {"name": "image_read", "arguments": '{"path": "photo.png"}'},
+        })
+        assert "Image attached" in msg["content"]
+        assert len(reg.pending_images) == 1
+
+
+class TestPendingImagesLifecycle:
+    def test_run_clears_pending_images_per_turn(self, tmp_path: Path):
+        """run() empties pending_images so images never leak into the next turn.
+
+        Images attached during a run persist across its steps but must not be
+        re-attached (or leak) on a later turn.
+        """
+        from types import SimpleNamespace
+
+        from cody.agent import Agent
+
+        (tmp_path / "photo.png").write_bytes(_png_bytes(2, 2))
+        reg = ToolRegistry(tmp_path, mode="build")
+        reg.dispatch("image_read", {"path": "photo.png"})
+        assert len(reg.pending_images) == 1
+
+        class OneShotLLM:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, **kwargs):
+                self.calls += 1
+                return SimpleNamespace(
+                    message=SimpleNamespace(
+                        role="assistant", content="done", tool_calls=None,
+                        reasoning_content=None, finish_reason="stop"),
+                    raw={"streamed": False}, usage=None, elapsed_s=1.0)
+
+        agent = Agent(llm=OneShotLLM(), tools=reg, model="test-model")
+        agent.run([{"role": "user", "content": "look"}])
+
+        assert reg.pending_images == [], "pending_images must be cleared per turn"

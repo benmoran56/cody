@@ -1,6 +1,13 @@
 import pytest
 
-from cody.config import DEFAULT_BASE_URL, Config, load_config, normalize_base_url, save_config
+from cody.config import (
+    DEFAULT_BASE_URL,
+    Config,
+    config_path,
+    load_config,
+    normalize_base_url,
+    save_config,
+)
 
 
 def test_default_base_url_uses_new_llama_cpp_port():
@@ -158,3 +165,75 @@ def test_diff_overlay_only_changed_fields():
 
 
 
+# ---------------------------------------------------------------------------
+# Batch 3 (test audit): config file I/O edge cases (M2).
+# ---------------------------------------------------------------------------
+
+
+def test_load_config_rejects_invalid_json(tmp_path):
+    """A corrupt config file raises a clear ValueError, not a JSONDecodeError.
+
+    A syntax error must not silently fall back to defaults — the user would lose
+    their settings without being told why.
+    """
+    path = tmp_path / "config.json"
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        load_config(path)
+    assert "Invalid JSON" in str(excinfo.value)
+    assert str(path) in str(excinfo.value)
+
+
+def test_load_config_rejects_non_object_json(tmp_path):
+    """Valid JSON that is not an object is rejected too."""
+    path = tmp_path / "config.json"
+    path.write_text("[1, 2, 3]", encoding="utf-8")
+    with pytest.raises(ValueError) as excinfo:
+        load_config(path)
+    assert "JSON object" in str(excinfo.value)
+
+
+def test_load_config_missing_file_returns_defaults(tmp_path):
+    """No file is a clean first-run, not an error."""
+    cfg = load_config(tmp_path / "does-not-exist.json")
+    assert cfg.base_url == DEFAULT_BASE_URL
+    assert cfg.temperature == 1.0
+
+
+def test_config_path_honors_xdg_config_home(tmp_path, monkeypatch):
+    """XDG_CONFIG_HOME relocates the config file (XDG-aware config)."""
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert config_path() == xdg / "cody" / "config.json"
+
+
+def test_config_path_falls_back_to_dot_config(tmp_path, monkeypatch):
+    """Without XDG_CONFIG_HOME, the path is ~/.config/cody/config.json."""
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    assert config_path() == fake_home / ".config" / "cody" / "config.json"
+
+
+def test_save_config_is_atomic_and_leaves_no_tmp(tmp_path):
+    """save_config writes via a temp file and renames, leaving no .json.tmp.
+
+    Atomicity matters because a half-written config would fail to load on next
+    startup; the temp file must not linger as clutter.
+    """
+    path = tmp_path / "config.json"
+    save_config(Config(base_url="http://x/v1", model="m"), path)
+    assert path.exists()
+    siblings = sorted(p.name for p in tmp_path.iterdir())
+    assert siblings == ["config.json"], f"unexpected leftover files: {siblings}"
+
+
+def test_save_config_replaces_existing_without_clobbering_on_error(tmp_path):
+    """Re-saving over an existing config replaces it wholesale, not appends."""
+    path = tmp_path / "config.json"
+    save_config(Config(base_url="http://x/v1", model="first"), path)
+    save_config(Config(base_url="http://x/v1", model="second"), path)
+    loaded = load_config(path)
+    assert loaded.model == "second"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json"]

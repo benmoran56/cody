@@ -1,6 +1,18 @@
+import json
 from pathlib import Path
 
-from cody.sessions import SessionMeta, delete_session, get_session_config_overlay, list_sessions, load_session, new_session_id, rename_session, save_session, set_session_config_overlay
+from cody.sessions import (
+    SessionMeta,
+    delete_session,
+    get_session_config_overlay,
+    list_sessions,
+    load_session,
+    new_session_id,
+    rename_session,
+    save_session,
+    sessions_dir,
+    set_session_config_overlay,
+)
 from cody.agent import Agent
 from cody.llm import LLMClient
 from cody.tools import ToolRegistry
@@ -433,3 +445,82 @@ def test_new_session_clears_transcript_lines(tmp_path: Path, monkeypatch):
 
     assert ui.state.lines == []
     assert s.input_history == []
+# ---------------------------------------------------------------------------
+# Batch 3 (test audit): session-store I/O edge cases (M4).
+# ---------------------------------------------------------------------------
+
+
+def test_load_session_tolerates_corrupt_json(tmp_path: Path):
+    """A corrupt session file reads as None instead of raising.
+
+    One damaged session must not break the resume picker or startup.
+    """
+    d = sessions_dir(tmp_path)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "corrupt.json").write_text("{not json", encoding="utf-8")
+
+    assert load_session(tmp_path, "corrupt") is None
+
+
+def test_load_session_tolerates_non_object_json(tmp_path: Path):
+    """Valid JSON that is not an object (e.g. a list) reads as None."""
+    d = sessions_dir(tmp_path)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "listy.json").write_text("[1, 2, 3]", encoding="utf-8")
+
+    assert load_session(tmp_path, "listy") is None
+
+
+def test_list_sessions_skips_corrupt_and_non_object(tmp_path: Path):
+    """Corrupt files are skipped; the healthy sessions still list."""
+    save_session(tmp_path, _meta("good1", "Good one"),
+                 [{"role": "user", "content": "hi"}])
+    d = sessions_dir(tmp_path)
+    (d / "broken.json").write_text("{oops", encoding="utf-8")
+    (d / "arrayy.json").write_text("[1,2,3]", encoding="utf-8")
+
+    ids = [m["id"] for m in list_sessions(tmp_path)]
+
+    assert ids == ["good1"]
+
+
+def test_list_sessions_sorts_by_updated_at_descending(tmp_path: Path):
+    """Most recently updated session comes first (the picker relies on this)."""
+    for sid, updated in (("old", 100.0), ("newest", 300.0), ("middle", 200.0)):
+        meta = _meta(sid, sid)
+        meta.updated_at = updated
+        save_session(tmp_path, meta, [{"role": "user", "content": "hi"}])
+
+    ids = [m["id"] for m in list_sessions(tmp_path)]
+
+    assert ids == ["newest", "middle", "old"]
+
+
+def test_list_sessions_falls_back_to_mtime_and_defaults(tmp_path: Path):
+    """Missing meta fields are filled from the file and sane defaults.
+
+    A hand-written or partially-written session file still needs to render in
+    the picker without KeyError-ing on absent keys.
+    """
+    d = sessions_dir(tmp_path)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "bare.json").write_text(json.dumps({"messages": []}), encoding="utf-8")
+
+    metas = list_sessions(tmp_path)
+
+    assert len(metas) == 1
+    m = metas[0]
+    assert m["id"] == "bare"                    # falls back to the file stem
+    assert m["title"] == "Untitled session"
+    assert m["mode"] == "plan"
+    assert m["model"] == ""
+    assert m["updated_at"] > 0
+    assert m["created_at"] == m["updated_at"]
+
+
+def test_save_session_is_atomic_and_leaves_no_tmp(tmp_path: Path):
+    """save_session writes via tmp + replace, leaving no stray temp files."""
+    save_session(tmp_path, _meta("a1"), [{"role": "user", "content": "hi"}])
+
+    names = sorted(p.name for p in sessions_dir(tmp_path).iterdir())
+    assert names == ["a1.json"], f"unexpected leftover files: {names}"
