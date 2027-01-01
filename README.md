@@ -4,6 +4,14 @@ A local-first coding agent for [llama.cpp](https://github.com/ggerganov/llama.cp
 
 Cody connects to a llama.cpp server on your network, reads and edits files, runs shell commands, and manages long coding sessions with automatic context compaction. Everything runs locally—no cloud dependencies, no API keys required (except optionally for Exa web search).
 
+## Why Cody?
+
+There are plenty of console based coding agents out there, but I wanted something a bit more simplistic that fit my
+limited use case. Specifically, a llama.cpp server on the local lan in "router mode". I was annoyed by other options
+that either required updating configuration for each model llama.cpp was serving, needed extra plugins, or were a bit
+too limited due to broad compatability. Cody is focused only on the latest llama.cpp releases, running locally. This
+may be _too_ focused for your needs, but should be a good starting point to fork and build into your own.
+
 ## Features
 
 - **Local-first**: stdlib-only Python, no external runtime dependencies
