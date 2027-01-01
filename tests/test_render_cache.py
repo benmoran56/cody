@@ -76,11 +76,16 @@ def test_render_cache_invalidates_on_width_change():
     ui._draw(Screen())
 
     (uid, entry), = ui._line_render_cache.items()
+    old_width = entry[1]
     ui._terminal_size = lambda stdscr=None: (24, 40)
     ui._draw(Screen())
 
+    # Cache entries are (rev, inner_width, rows); a narrower terminal must
+    # change the recorded width AND produce freshly wrapped rows. A disjunction
+    # here would pass when nothing was invalidated at all.
     new_entry = ui._line_render_cache[uid]
-    assert new_entry[1] == entry[1] or new_entry[2] is not entry[2]
+    assert new_entry[1] != old_width
+    assert new_entry[2] is not entry[2]
 
 
 def test_render_cache_prunes_removed_lines():

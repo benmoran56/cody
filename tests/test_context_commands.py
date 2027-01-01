@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from cody.cli import Session
 from cody.config import Config
+from cody.sessions import load_session
 from fake_ui import FakeUI
 
 
@@ -26,6 +27,18 @@ def test_context_and_compact_commands(tmp_path: Path):
         s.handle_input('/compact', ui)
     finally:
         ui.info = orig_info
+
+    # /compact must actually summarise and persist — a non-crash assertion alone
+    # would pass even if compaction silently did nothing.
+    assert s.agent.last_usage is not None
+    summary = [m for m in s.messages
+               if m.get("role") == "system"
+               and "auto-compacted" in str(m.get("content", ""))]
+    assert summary, "compaction produced no anchored summary"
+    data = load_session(tmp_path, s.session_id)
+    assert data is not None
+    assert any("auto-compacted" in str(m.get("content", ""))
+               for m in data["messages"] if m.get("role") == "system")
 
 
 def test_session_caps_agent_context_from_server_discovery(tmp_path: Path, monkeypatch):
