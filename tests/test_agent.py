@@ -1399,3 +1399,198 @@ def test_step_capped_run_sanitizes_transient_nudges(tmp_path: Path):
         m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"].startswith(TOOL_ARGS_REPAIR_PROMPT)
         for m in messages
     )
+# ---------------------------------------------------------------------------
+# Batch 2 (test audit): step-cap mid-run, run() cancellation entry points,
+# and non-streaming usage accounting.
+# ---------------------------------------------------------------------------
+
+
+def _tool_call_response(name: str, arguments: str = "{}") -> SimpleNamespace:
+    return SimpleNamespace(
+        role="assistant",
+        content=None,
+        reasoning_content=None,
+        tool_calls=[{
+            "id": f"call_{name}",
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }],
+        finish_reason="tool_calls",
+        usage=None,
+        timings=None,
+    )
+
+
+def test_step_cap_during_tool_loop_keeps_history_consistent(tmp_path: Path):
+    """A cap that lands mid-run (after real work) still yields a valid result.
+
+    max_steps=0 caps before any step; this caps AFTER a tool call has run, so
+    the retained history ends on a tool result and the step_capped flag is set.
+    """
+    reg = ToolRegistry(tmp_path, mode="build")
+    llm = FakeLLM([
+        _tool_call_response("file_write", '{"path": "a.txt", "content": "hi"}'),
+        SimpleNamespace(role="assistant", content="done", tool_calls=None,
+                        reasoning_content=None, finish_reason="stop",
+                        usage=None, timings=None),
+    ])
+    agent = Agent(llm=llm, tools=reg, model="test-model")
+
+    result = agent.run([{"role": "user", "content": "write it"}], max_steps=1)
+
+    assert result.step_capped is True
+    # The tool actually ran before the cap landed.
+    assert (tmp_path / "a.txt").exists()
+    # History is well-formed: the assistant tool_call is answered by a tool result.
+    roles = [m["role"] for m in result.messages]
+    assert "tool" in roles
+    call_ids = {tc["id"] for m in result.messages if m.get("tool_calls")
+                for tc in m["tool_calls"]}
+    result_ids = {m["tool_call_id"] for m in result.messages if m["role"] == "tool"}
+    assert call_ids <= result_ids, "every tool_call must have a matching result"
+    # Only one request was made — the cap stopped the loop after step 1.
+    assert len(llm.calls) == 1
+
+
+def test_run_with_pre_cancelled_token_skips_llm(tmp_path: Path):
+    """A token cancelled before run() starts never reaches the LLM.
+
+    The contract is AgentResult(cancelled=True), not a raised AgentCancelled:
+    the agent swallows cancellation and reports it, so the CLI/TUI can render a
+    normal (empty) turn instead of unwinding through an exception.
+    """
+    from cody.runtime.cancel import CancelToken
+
+    token = CancelToken()
+    token.cancel()
+    llm = RecordingLLM()
+    agent = Agent(llm=llm, tools=ToolRegistry(tmp_path), model="test-model")
+
+    result = agent.run([{"role": "user", "content": "hi"}], cancel_token=token)
+
+    assert result.cancelled is True
+    assert result.text == ""
+    assert llm.calls == 0, "a pre-cancelled run must not contact the LLM"
+
+
+class RecordingLLM:
+    """Counts calls and returns a fixed assistant message with server usage.
+
+    Timings travel inside the usage dict (llm.ChatResult has no timings field),
+    matching how the agent reads them (agent.py: usage.get("timings")).
+    """
+
+    def __init__(self, usage=None, timings=None, content: str = "done"):
+        self.calls = 0
+        self.usage = usage
+        self.timings = timings
+        self.content = content
+
+    def chat(self, **kwargs):
+        self.calls += 1
+        usage = dict(self.usage) if self.usage else None
+        if usage is not None and self.timings is not None:
+            usage["timings"] = self.timings
+        return ChatResult(
+            message=SimpleNamespace(
+                role="assistant", content=self.content, tool_calls=None,
+                reasoning_content=None, finish_reason="stop",
+            ),
+            raw={"streamed": False},
+            usage=usage,
+            elapsed_s=1.0,
+        )
+
+
+def test_run_returns_cancelled_result_when_llm_raises_cancelled(tmp_path: Path):
+    """AgentCancelled from the LLM layer becomes a cancelled AgentResult.
+
+    run() catches AgentCancelled even when no cancel_token was supplied (a
+    cancelled stream still has to end the run cleanly rather than surface as a
+    server error to retry).
+    """
+    from cody.runtime.cancel import AgentCancelled
+
+    class CancelledLLM:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, **kwargs):
+            self.calls += 1
+            raise AgentCancelled("Run cancelled")
+
+    llm = CancelledLLM()
+    agent = Agent(llm=llm, tools=ToolRegistry(tmp_path), model="test-model")
+
+    result = agent.run([{"role": "user", "content": "hi"}])
+
+    assert result.cancelled is True
+    assert result.text == ""
+    assert llm.calls == 1, "cancellation must not trigger a retry loop"
+
+
+def test_run_sanitizes_transient_nudges_on_cancellation(tmp_path: Path):
+    """Cancellation still strips transient repair nudges from history."""
+    from cody.runtime.cancel import AgentCancelled, CancelToken
+
+    class CancelledLLM:
+        def chat(self, **kwargs):
+            raise AgentCancelled("Run cancelled")
+
+    agent = Agent(llm=CancelledLLM(), tools=ToolRegistry(tmp_path),
+                  model="test-model")
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": TOOL_ARGS_REPAIR_PROMPT + "\n\nServer error"},
+    ]
+
+    result = agent.run(messages, cancel_token=CancelToken())
+
+    assert result.cancelled is True
+    # AGENTS.md: sanitization runs on cancellation too, not just completion.
+    assert not any(m.get("role") == "user"
+                   and isinstance(m.get("content"), str)
+                   and m["content"].startswith(TOOL_ARGS_REPAIR_PROMPT)
+                   for m in messages)
+
+
+def test_non_streaming_usage_event_reports_server_numbers(tmp_path: Path):
+    """A plain (non-streaming) answer emits usage from the server's own counts."""
+    events: list = []
+    llm = RecordingLLM(
+        usage={"prompt_tokens": 120, "completion_tokens": 34, "total_tokens": 154},
+        timings={"predicted_n": 34, "predicted_ms": 1700},
+    )
+    agent = Agent(llm=llm, tools=ToolRegistry(tmp_path), model="test-model",
+                  on_event=events.append)
+
+    result = agent.run([{"role": "user", "content": "hi"}])
+
+    usage_events = [e for e in events if e.type == "usage"]
+    assert usage_events, "a completed run must emit a usage event"
+    usage = usage_events[-1].data
+    assert usage["streaming"] is False
+    assert usage["estimated"] is False, "server-reported usage is not an estimate"
+    assert usage["prompt_tokens"] == 120
+    assert usage["completion_tokens"] == 34
+    assert usage["total_tokens"] == 154
+    assert result.usage == usage
+
+
+def test_non_streaming_estimated_usage_adds_tool_overhead(tmp_path: Path):
+    """Without server usage, context_used includes tool-schema overhead."""
+    events: list = []
+    llm = RecordingLLM()
+    reg = ToolRegistry(tmp_path, mode="build")
+    agent = Agent(llm=llm, tools=reg, model="test-model", on_event=events.append)
+
+    agent.run([{"role": "user", "content": "hi"}])
+
+    usage = [e for e in events if e.type == "usage"][-1].data
+    assert usage["estimated"] is True
+    assert usage["streaming"] is False
+    overhead = agent._tool_spec_tokens()
+    assert usage["context_used"] >= overhead, (
+        "estimated context must account for tool-schema overhead"
+    )
